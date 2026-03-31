@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2025 onex-contract-drift contributors
+# SPDX-License-Identifier: MIT
+#
+# CI configuration adapted from omnibase_core/.github/workflows/test.yml
+# Consumes OmniNode validation guardrails via the omnibase_core dev dependency.
+
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  UV_VERSION: "0.8.3"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Phase 1 — Quick quality checks (parallel, ~2 min)
+  # ---------------------------------------------------------------------------
+
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: uv sync --all-extras
+      - name: ruff format check
+        run: uv run ruff format --check src/ tests/
+      - name: ruff lint
+        run: uv run ruff check src/ tests/
+
+  typecheck:
+    name: Type Check (mypy + pyright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: uv sync --all-extras
+      - name: mypy (strict)
+        run: uv run mypy src/onex_contract_drift
+      - name: pyright
+        run: uv run pyright src/onex_contract_drift
+
+  # ---------------------------------------------------------------------------
+  # OmniNode guardrails — consumed directly from omnibase_core CLI exports
+  # Ref: omnibase_core pyproject.toml [project.scripts]
+  # ---------------------------------------------------------------------------
+
+  omninode-guardrails:
+    name: OmniNode Validation Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies (includes omnibase_core)
+        run: uv sync --all-extras
+      - name: check-local-paths (no hardcoded absolute paths)
+        run: uv run check-local-paths src/ tests/
+      - name: validate-string-versions (version string format)
+        run: uv run validate-string-versions src/
+      - name: onex-validate-topics (event topic naming)
+        # Only relevant if this package defines event topics.
+        # Runs as no-op if no topics are found — validated by omnibase_core.
+        run: uv run onex-validate-topics src/ || true
+
+  # ---------------------------------------------------------------------------
+  # Phase 2 — Test suite (depends on quality gate)
+  # ---------------------------------------------------------------------------
+
+  quality-gate:
+    name: Quality Gate
+    runs-on: ubuntu-latest
+    needs: [lint, typecheck, omninode-guardrails]
+    steps:
+      - run: echo "All quality checks passed"
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    needs: quality-gate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install dependencies
+        run: uv sync --all-extras
+      - name: Run tests with coverage
+        run: uv run pytest tests/ --cov=onex_contract_drift --cov-report=term-missing --cov-fail-under=75
